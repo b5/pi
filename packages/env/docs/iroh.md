@@ -62,21 +62,93 @@ stdio as a reference. iroh cells run both direct (hole punched through simulated
 - QUIC, per request: the design above.
 
 Network profiles (Linux `tc netem`, Docker): LAN (1 ms, 0 %), WAN (40 ms RTT, 0.1 %, 100 Mbit), lossy Wi-Fi
-(20 ms, 2 %, 30 Mbit, jitter), cellular (80 ms, 1 %, 10 Mbit, jitter). Five runs per cell, with 95 % confidence
-intervals.
+(20 ms, 2 %, 30 Mbit, jitter), cellular (80 ms, 1 %, 10 Mbit, jitter). Three runs per cell with 5 s load windows, with 95 % confidence intervals
+(Student's t); the report calls two cells "not distinguishable" when their intervals overlap.
 
 Metrics:
 
-1. Latency under load: p50/p99/p99.9 of `lstat` and of `ptyWrite` echo while a bulk `pread` and an `exec` output
-   flood run.
+1. Latency under load: p50/p99 of `lstat`, of the time until a new terminal accepts a write, and of `ptyWrite` echo,
+   while two bulk `pread` loops fill the link.
 2. Throughput (bulk read/write MiB/s) and setup time (cold and warm time to `hello`).
 3. Recovery: time until requests succeed again after re-addressing an interface, and after a 10 s blackhole.
-4. Cost: CPU time and peak RSS on both ends, bytes on the wire per payload byte, and the size of the daemon binary
-   with and without `iroh`.
+4. Cost: CPU time per MiB on both ends, client peak RSS, the agent container's peak anonymous memory, bytes on the
+   wire per payload byte, and the size of the daemon binary with and without `iroh`.
 
 Results: raw JSON per run in `bench/results/<date>/`, plus a generated report (`bench/report.ts`).
 
 Running: `bench/docker/up.sh`, then `node bench/matrix.ts` on the host, then `node bench/report.ts bench/results/<date>`.
+
+### Results
+
+From `bench/results/2026-12-22-02-23/` (504 runs; every table, with intervals, in its `REPORT.md`). Means of three runs;
+"≈" marks cells the report cannot tell apart from the best of the row.
+
+**Latency under load.** `lstat` p50 while two bulk reads run (ms):
+
+| cell | LAN | WAN | Wi-Fi | cellular |
+|---|---:|---:|---:|---:|
+| QUIC, per request, direct | 2.0 | 71 | 36 | 111 ≈ |
+| WS, per request (bench-only) | 16 | 62 ≈ | 27 | 100 |
+| QUIC, per request, relayed | 2.5 | 433 | 1025 | 792 |
+| QUIC, mux, direct | 8.4 | 884 | 2123 | 9151 |
+| WS, mux (Radius today) | 27 | 2264 | 8149 | 16389 |
+| ssh | 5.8 | 2053 | 8112 | 18322 |
+
+Terminal echo under the same load follows the same order. On Wi-Fi and cellular, the single-stream cells mostly did not
+get a terminal started or echoed within the 5 s window: ws-mux in none of its six runs there, ssh started terminals but
+echoed in none. The report lists those runs instead of dropping them.
+
+- What separates the cells is whether a request has its own stream, not TCP versus QUIC. QUIC with one multiplexed
+  stream blocks nearly as badly as WebSocket with one (both queue every response behind the bulk data on one ordered
+  stream), and a pool of WebSockets with a request each does as well as QUIC streams.
+- The difference between the two per-request designs is small and mixed: QUIC is ahead on LAN (2 vs 16 ms, where the
+  WS cell pays for the Node relay hop and bridge), the WS pool slightly ahead on Wi-Fi and cellular p50. The WS pool
+  needs eight TCP+TLS connections through the relay and a channel protocol Radius does not offer; QUIC gets the same
+  isolation from one connection.
+- Relayed, QUIC streams lose most of the gain (433–1025 ms against 36–111 direct): the iroh relay carries every stream
+  of a peer over one TCP connection, which brings head-of-line blocking back. Still 2–20× better than ws-mux.
+
+**Recovery.** Longest gap in `lstat` every 50 ms (ms):
+
+| cell | IP change: LAN | WAN | Wi-Fi | cellular | 10 s blackhole: LAN | cellular |
+|---|---:|---:|---:|---:|---:|---:|
+| QUIC, per request, direct | 64 | 105 | 194 | 341 | 10247 | 11071 |
+| QUIC, per request, relayed | 64 | 363 | 306 | 423 | 13922 | 16347 |
+| WS, mux (Radius today) | 167 | 632 | 705 | 793 | 14157 | 17224 |
+| WS, per request (bench-only) | 1178 | 1606 | 1753 | 2062 | 10145 | 10475 |
+| ssh | 309 | 1042 | 878 | 2124 | 14675 | 16655 |
+
+QUIC migrates the connection to the new address; the WebSocket cells reconnect (the pooled cell reconnects every
+channel, hence its slow IP-change recovery). After a blackhole, a TCP connection waits out its exponentially backed-off
+retransmission timer: ws-mux, ssh and the relayed iroh path (TCP to the relay) come back 3–7 s after the network
+does, direct QUIC within about a second, and the WS pool at once because it opens fresh connections.
+
+**Throughput.** On LAN the QUIC cells move 330–380 MiB/s on one stream and 630–910 on four, the WebSocket cells 156–167
+and 211–224, ssh 301 and 744; the WS numbers include the fake relay, a Node process, so they bound the fixture more than
+Radius. On WAN, Wi-Fi and cellular every cell is bound by loss, not the link rate, and most single-stream differences
+are inside the intervals. The WS pool wins four parallel downloads there (9.3 MiB/s on WAN against 3.1–4.5) because
+its eight TCP flows take a larger share of the bottleneck than one congestion controller, not because it is more
+efficient.
+
+**Setup.** Cold connect to `hello`: QUIC 30 ms against 52–56 ms for WebSocket on LAN; indistinguishable on WAN
+(250–267 ms) and Wi-Fi (165–176 ms); WebSocket about 10 % faster on cellular (462 against 513–528 ms). Idle `lstat` is RTT-bound
+everywhere; QUIC is 0.3 ms faster on LAN.
+
+**Cost.**
+
+- Agent CPU per MiB moved is lower for WebSocket on every profile: 1.21–1.26 against 1.44–1.74 ms/MiB on LAN, 4.0–6.0
+  against 10.6–12.3 on WAN, 24.5–36 against 49–93 on cellular. User-space QUIC (with its own encryption and
+  acknowledgement processing) costs 1.2–1.4× (LAN) and 2–3× (WAN, cellular) the CPU of kernel TCP plus TLS here.
+- Wire bytes per payload byte: WebSocket 1.00–1.04, QUIC direct 1.03–1.08, QUIC relayed 1.04–1.12.
+- The release binary grows from 5.5 MB to 12.7 MB with `iroh`.
+- The agent container's peak anonymous memory is within 265–374 MiB on LAN for every cell (ssh highest), with no
+  consistent ordering between transports.
+
+**Summary.** Per byte, TCP with WebSocket is the more efficient transport: less CPU, fewer bytes. Under contention, a
+stream per request is far more responsive than one multiplexed stream, on either transport, by one to two orders of
+magnitude on lossy links; QUIC provides that on one connection, WebSocket only with a pool of connections. Direct QUIC
+also recovers from an address change and from an outage fastest. Through a relay, iroh keeps the recovery from address
+changes but loses most of the latency gain and recovers from outages like TCP.
 
 ### Threats to validity
 
@@ -89,3 +161,17 @@ Running: `bench/docker/up.sh`, then `node bench/matrix.ts` on the host, then `no
 - netem shapes egress on the NAT routers' wan interfaces, half the RTT each way. It is not a real network: no
   cross-traffic, no bufferbloat beyond netem's queue, loss is independent per packet unless a profile says otherwise.
 - The relayed iroh cell uses a local stock `iroh-relay`; n0's public relays add their own distance.
+- Hole punching always succeeded in this topology (two cone NATs). On real networks some pairs only get the relayed
+  path, whose numbers are much closer to the WebSocket cells.
+- Three runs per cell: intervals under load on the lossy profiles are wide, and the report's "not distinguishable"
+  is conservative (overlapping 95 % intervals).
+- The WS pool (eight connections) gets more than a fair share of a congested link, which flatters its parallel
+  throughput and, slightly, its latency under load.
+- "Bulk read beside interactive load" counts whole 4 MiB reads, so below about 10 MiB/s it is coarse.
+- Terminal start and echo samples stop at the end of the 5 s window, so on the slow profiles a single-stream cell's
+  value is censored (listed as missing), and the report's means for those cells are over the runs that got one.
+- Agent memory is the container's anonymous memory, which includes sshd and every pi-env process there, not pi-env's
+  alone.
+- The host interfered once: for ten minutes every LAN run of one batch was throttled identically (bulk exactly
+  4.8 MiB/s in every cell). Those runs were discarded and rerun; the matrix was also restarted after the laptop slept.
+  Both are visible in the commit history of `bench/`.

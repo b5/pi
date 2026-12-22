@@ -1,0 +1,1 @@
+{"runs":3,"seconds":5,"profiles":["lan","wan","wifi","cellular"],"cells":["ssh","ws-mux","ws-streams","quic-mux","quic-streams"],"workloads":["setup","idle","hol","throughput","recovery-rebind","recovery-blackhole"],"started":"2026-12-22T02:23:26.250Z","binary":{"pi-env (default)":5510208,"pi-env (iroh)":12721056,"pi-env (iroh,bench)":12721120}}

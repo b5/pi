@@ -1,0 +1,1 @@
+{"cell":"ws-mux","workload":"throughput","seconds":5,"fileMiB":4,"started":"2026-12-22T07:07:52.278Z","metrics":{"uploadMiBps":1.3112990603193564,"downloadMiBps":0.8447955021627658,"parallel4MiBps":0.9990697458660199},"client":{"cpuSeconds":0.18,"peakRssKiB":100964},"host":{"wireBytes":25489453,"agentCpuSeconds":0.3668239999999514,"agentPeakRssKiB":176264}}
