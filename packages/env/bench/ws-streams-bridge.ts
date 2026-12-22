@@ -27,7 +27,7 @@ const CONTROL_OPS = new Set([
 
 /** Splits a byte stream into whole frames (`u32 length | u8 type | u32 id | u32 jsonLength | json | payload`). */
 class Framer {
-	#buffer = Buffer.alloc(0);
+	#buffer: Buffer = Buffer.alloc(0);
 	readonly #onFrame: (frame: Buffer) => void;
 
 	constructor(onFrame: (frame: Buffer) => void) {
