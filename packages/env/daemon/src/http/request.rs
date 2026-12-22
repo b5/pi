@@ -174,7 +174,7 @@ pub fn run(
         None,
     );
     let framing = http1::framing(&request.method, &response);
-    let gate = Gate::new(output);
+    let gate = Gate::new(output, id);
     let mut buffer = vec![0u8; BODY_CHUNK];
     let mut body = Body::new(&mut connection, framing);
     // A body that ends exactly with the window needs no more of it.

@@ -11,6 +11,8 @@ mod frame;
 mod fs;
 mod http;
 mod http1;
+#[cfg(feature = "iroh")]
+mod iroh;
 mod kept;
 mod link;
 mod list;
@@ -93,6 +95,9 @@ struct Server {
     output: Arc<Output>,
     /// The agent's port forwards: only sessions of `pi-env agent` have the `forwards` operations.
     forwards: Option<Arc<agent::Forwards>>,
+    /// The agent's iroh endpoint (docs/iroh.md): sessions of an agent built with it have `irohAllow`.
+    #[cfg(feature = "iroh")]
+    iroh: Option<Arc<iroh::serve::IrohAgent>>,
     tmpdir: String,
     handles: Mutex<HashMap<u64, Handle>>,
     next_handle: AtomicU64,
@@ -184,13 +189,7 @@ impl Server {
         let op = json["op"].as_str().unwrap_or_default();
         let plain = |value: Result<Value, Failure>| value.map(|value| (value, Vec::new()));
         match op {
-            "hello" => plain(Ok(hello(
-                &self.tmpdir,
-                &match self.forwards {
-                    Some(_) => [FEATURES, &["forwards"]].concat(),
-                    None => FEATURES.to_vec(),
-                },
-            ))),
+            "hello" => plain(Ok(hello(&self.tmpdir, &self.features()))),
             "lstat" => plain(fs::lstat(field(json, "path")?)),
             "realpath" => plain(fs::realpath(field(json, "path")?)),
             "write" => {
@@ -343,8 +342,25 @@ impl Server {
             "forwards" | "forwardSet" | "forwardRemove" if self.forwards.is_some() => {
                 plain(self.forwards.as_ref().unwrap().handle(op, json))
             }
+            #[cfg(feature = "iroh")]
+            "irohAllow" if self.iroh.is_some() => {
+                plain(self.iroh.as_ref().unwrap().handle(op, json))
+            }
             _ => Err(Failure::new("EINVAL", format!("unknown operation {op}"))),
         }
+    }
+
+    /// The features `hello` lists: protocol 1's, and the agent's operations where this session has them.
+    fn features(&self) -> Vec<&'static str> {
+        let mut features = FEATURES.to_vec();
+        if self.forwards.is_some() {
+            features.push("forwards");
+        }
+        #[cfg(feature = "iroh")]
+        if self.iroh.is_some() {
+            features.push("iroh");
+        }
+        features
     }
 
     fn read_dir(&self, json: &Value) -> Result<Value, Failure> {
@@ -571,6 +587,8 @@ fn serve(token: &str) -> io::Result<()> {
     let session = Session {
         groups,
         forwards: None,
+        #[cfg(feature = "iroh")]
+        iroh: None,
     };
     link::stdio(token, silent, |output, input| {
         serve_session(output, input, session)
@@ -581,6 +599,8 @@ fn serve(token: &str) -> io::Result<()> {
 struct Session {
     groups: exec::Groups,
     forwards: Option<Arc<agent::Forwards>>,
+    #[cfg(feature = "iroh")]
+    iroh: Option<Arc<iroh::serve::IrohAgent>>,
 }
 
 /// Serve one client's frames from `input`, writing replies to the writer `writer` makes (on the writer's own thread),
@@ -596,11 +616,28 @@ fn run_session<W: Write>(
     })
 }
 
+/// `run_session` for a transport with a stream per request: frames of requests `route` carries go to their streams.
+#[cfg(feature = "iroh")]
+fn run_routed_session<W: Write>(
+    input: impl Read,
+    writer: impl FnOnce() -> W + Send + 'static,
+    session: Session,
+    silent: impl FnOnce() + Send + 'static,
+    route: Arc<dyn output::Route>,
+) -> io::Result<()> {
+    link::run(input, writer, silent, |output, input| {
+        output.set_route(route);
+        serve_session(output, input, session)
+    })
+}
+
 /// Answer the frames of one session's link until input ends; then kill everything the session started.
 fn serve_session(output: &Arc<Output>, input: &mut dyn Read, session: Session) -> io::Result<()> {
     let server = Arc::new(Server {
         output: output.clone(),
         forwards: session.forwards,
+        #[cfg(feature = "iroh")]
+        iroh: session.iroh,
         tmpdir: sys::tmpdir(),
         handles: Mutex::new(HashMap::new()),
         next_handle: AtomicU64::new(1),
@@ -644,6 +681,10 @@ fn main() {
         }
         Some("--version") => println!("pi-env {VERSION}"),
         Some("hold") => std::process::exit(kept::hold(&args[2..])),
+        #[cfg(feature = "iroh")]
+        Some("iroh-connect") => std::process::exit(iroh::connect::main(&args[2..])),
+        #[cfg(feature = "iroh")]
+        Some("iroh-key") => std::process::exit(iroh::connect::key_main(&args[2..])),
         Some(command @ ("agent" | "install" | "enroll" | "status" | "uninstall" | "paths")) => {
             std::process::exit(agent::main(command, &args[2..]));
         }

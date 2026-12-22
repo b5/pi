@@ -27,6 +27,7 @@
 		"build": "tsc -p tsconfig.build.json",
 		"build:daemon": "node scripts/build-daemon.mjs",
 		"test": "vitest --run",
+		"test:iroh": "PI_ENV_DAEMON_FEATURES=iroh vitest --run test/iroh.test.ts",
 		"prepublishOnly": "npm run clean && npm run build"
 	},
 	"keywords": [

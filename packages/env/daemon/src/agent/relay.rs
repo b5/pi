@@ -71,6 +71,9 @@ pub struct Agent {
     pub forwards: Arc<Forwards>,
     /// The commands of every env session, killed when the agent is stopped.
     pub sessions: Mutex<Vec<exec::Groups>>,
+    /// The iroh endpoint, once started (docs/iroh.md).
+    #[cfg(feature = "iroh")]
+    pub iroh: std::sync::OnceLock<Arc<crate::iroh::serve::IrohAgent>>,
 }
 
 /// Run the relay host until the process ends: connect, serve, reconnect.

@@ -118,7 +118,7 @@ pub fn run(
         Failure::new("spawn_error", error.to_string())
     };
     // Like a full pipe: a program that writes faster than the link waits.
-    let gate = Gate::new(output);
+    let gate = Gate::new(output, id);
     let stdout = child.stdout.take().unwrap();
     if let Err(error) = spawn_reader(0, stdout, sender.clone(), stop.clone(), Some(gate.clone())) {
         return Err(abandon(child, error));

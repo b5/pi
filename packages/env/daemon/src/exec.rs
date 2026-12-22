@@ -428,7 +428,7 @@ pub fn run(
     let stop = Arc::new(AtomicBool::new(false));
     // Without a window, output is not coalesced; reading then waits for the link.
     let gate = if request.window.is_none() {
-        Some(Gate::new(output))
+        Some(Gate::new(output, id))
     } else {
         None
     };

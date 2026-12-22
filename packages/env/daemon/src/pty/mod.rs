@@ -212,7 +212,7 @@ pub fn run(
         Failure::new("spawn_error", error.to_string())
     };
     // Like a full pipe: a program that writes faster than the link waits.
-    let gate = Gate::new(output);
+    let gate = Gate::new(output, id);
     let started = {
         let sender = sender.clone();
         let stop = stop.clone();
