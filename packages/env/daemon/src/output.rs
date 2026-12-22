@@ -51,6 +51,7 @@ pub struct Output {
 
 impl Output {
     /// Send frames of requests with streams of their own through `route` from now on; set once, before serving.
+    #[cfg(feature = "iroh")]
     pub fn set_route(&self, route: Arc<dyn Route>) {
         let _ = self.route.set(route);
     }

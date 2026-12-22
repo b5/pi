@@ -40,11 +40,16 @@ pub fn open(host: Arc<Host>, id: String, sockets: Arc<Sockets>) {
 
 fn serve(host: &Host, socket: &Arc<Socket>) {
     socket.set_read_timeout(Some(HEAD_TIMEOUT));
-    let token = match socket.recv() {
-        Ok(WsMessage::Text(text)) => head_token(text.as_str()),
-        _ => None,
+    let head = match socket.recv() {
+        Ok(WsMessage::Text(text)) => text.as_str().to_string(),
+        _ => String::new(),
     };
     socket.set_read_timeout(None);
+    #[cfg(feature = "bench")]
+    if let Some(session) = bench_request_head(&head) {
+        return super::bench_streams::serve_request(socket, &session);
+    }
+    let token = head_token(&head);
     let Some(token) = token else {
         return socket.close(POLICY, "pi-env channels start with a pi-env head");
     };
@@ -56,25 +61,29 @@ fn serve(host: &Host, socket: &Arc<Socket>) {
     }
     let groups: exec::Groups = Arc::new(Mutex::new(Default::default()));
     host.agent.sessions.lock().unwrap().push(groups.clone());
+    let session = Session {
+        groups: groups.clone(),
+        forwards: Some(host.agent.forwards.clone()),
+        // Over Radius the owner registers its iroh endpoint (`irohAllow`, docs/iroh.md).
+        #[cfg(feature = "iroh")]
+        iroh: host.agent.iroh.get().cloned(),
+    };
+    #[cfg(feature = "bench")]
+    if serde_json::from_str::<Value>(&head).is_ok_and(|head| head["mode"] == "streams") {
+        super::bench_streams::serve_control(socket, session, groups.clone());
+        return host
+            .agent
+            .sessions
+            .lock()
+            .unwrap()
+            .retain(|session| !Arc::ptr_eq(session, &groups));
+    }
     let output = socket.clone();
     let silent = socket.clone();
     let _ = run_session(
-        Input {
-            socket: socket.clone(),
-            pending: Vec::new(),
-            position: 0,
-        },
-        move || Output {
-            socket: output,
-            buffer: Vec::new(),
-        },
-        Session {
-            groups: groups.clone(),
-            forwards: Some(host.agent.forwards.clone()),
-            // Over Radius the owner registers its iroh endpoint (`irohAllow`, docs/iroh.md).
-            #[cfg(feature = "iroh")]
-            iroh: host.agent.iroh.get().cloned(),
-        },
+        Input::new(socket.clone()),
+        move || Output::new(output),
+        session,
         // A client that went silent leaves nothing running: cutting the socket ends the session.
         move || silent.terminate(),
     );
@@ -97,11 +106,30 @@ fn head_token(text: &str) -> Option<String> {
     valid.then(|| token.to_string())
 }
 
+/// The session of a benchmarks request channel's head `{"type":"pi-env-request","session":"<id>"}`.
+#[cfg(feature = "bench")]
+fn bench_request_head(text: &str) -> Option<String> {
+    let head: Value = serde_json::from_str(text).ok()?;
+    (head["type"] == "pi-env-request")
+        .then(|| head["session"].as_str().map(str::to_string))
+        .flatten()
+}
+
 /// The session's input: the payloads of the client's binary messages, ending with the channel.
-struct Input {
+pub(super) struct Input {
     socket: Arc<Socket>,
     pending: Vec<u8>,
     position: usize,
+}
+
+impl Input {
+    pub(super) fn new(socket: Arc<Socket>) -> Input {
+        Input {
+            socket,
+            pending: Vec::new(),
+            position: 0,
+        }
+    }
 }
 
 impl Read for Input {
@@ -128,9 +156,18 @@ impl Read for Input {
 }
 
 /// The session's output: what the frame writer flushes goes out as one binary message.
-struct Output {
+pub(super) struct Output {
     socket: Arc<Socket>,
     buffer: Vec<u8>,
+}
+
+impl Output {
+    pub(super) fn new(socket: Arc<Socket>) -> Output {
+        Output {
+            socket,
+            buffer: Vec::new(),
+        }
+    }
 }
 
 impl Write for Output {

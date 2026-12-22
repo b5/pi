@@ -6,6 +6,8 @@
 //! - `agent`: the relay host itself, what the service runs.
 //! - `status`, `uninstall`, `paths`.
 
+#[cfg(feature = "bench")]
+mod bench_streams;
 mod channel;
 mod forwards;
 mod http;

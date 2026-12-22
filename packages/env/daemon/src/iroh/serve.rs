@@ -5,21 +5,20 @@
 //! URLs instead of n0's, a fixed UDP address to bind, and `relayCa`, the path of a DER certificate that relays' TLS may
 //! chain to: for self-hosting and the benchmarks).
 
+use super::route::{self, Out, Pending, Room, Router};
 use super::wire::{self, BlockingRecv, BlockingSend, Frames};
 use super::{ALPN, Mode};
 use crate::errors::Failure;
 use crate::exec;
-use crate::frame::{CANCEL, ERROR, Frame, REQUEST, RESULT};
-use crate::output::Route;
+use crate::frame::{CANCEL, REQUEST};
 use iroh::endpoint::{Connection, RecvStream, SendStream};
 use iroh::{Endpoint, EndpointId, RelayMode, RelayUrl, SecretKey};
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::HashSet;
 use std::io::{self, BufWriter};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::runtime::Handle;
 use tokio::sync::mpsc;
@@ -295,15 +294,7 @@ async fn request_stream(
     if kind != REQUEST || id == 0 {
         return;
     }
-    let (sink, outgoing) = mpsc::unbounded_channel();
-    let room = Arc::new(Room::default());
-    router.streams.lock().unwrap().insert(
-        id,
-        Sink {
-            sink,
-            room: room.clone(),
-        },
-    );
+    let (outgoing, room) = router.register(id);
     if frames.send(first).await.is_err() {
         return;
     }
@@ -318,25 +309,15 @@ async fn request_stream(
             // Nothing else belongs on a request stream; the client finishing its side is normal.
             Ok(Some(_)) | Ok(None) => return,
             Err(_) => {
-                let _ = frames.send(cancel(id)).await;
+                let _ = frames.send(route::cancel(id)).await;
                 return;
             }
         }
     }
 }
 
-fn cancel(id: u32) -> Vec<u8> {
-    wire::encode(&Frame::new(CANCEL, id, json!({}))).expect("a cancel encodes")
-}
-
-struct Out {
-    frame: Frame,
-    bulk: bool,
-    unsent: Option<Arc<AtomicUsize>>,
-}
-
-/// Write one request's frames to its stream, control before bulk as the shared writer does, and finish the stream once
-/// the request's result or error and everything queued before it went out.
+/// Write one request's frames to its stream, and finish the stream once the request's result or error and everything
+/// queued before it went out. A stream the client stopped reading cancels the request.
 async fn request_writer(
     mut send: SendStream,
     mut outgoing: mpsc::UnboundedReceiver<Out>,
@@ -344,164 +325,34 @@ async fn request_writer(
     id: u32,
     frames: mpsc::Sender<Vec<u8>>,
 ) {
-    let mut control = VecDeque::new();
-    let mut bulk = VecDeque::new();
-    let mut finished = false;
+    let mut pending = Pending::default();
     loop {
-        if control.is_empty() && bulk.is_empty() {
-            if finished {
+        if pending.is_empty() {
+            if pending.finished {
                 break;
             }
             match outgoing.recv().await {
-                Some(out) => queue(&mut control, &mut bulk, out),
+                Some(out) => pending.push(out),
                 None => break,
             }
         }
         while let Ok(out) = outgoing.try_recv() {
-            queue(&mut control, &mut bulk, out);
+            pending.push(out);
         }
-        let Some(out) = control.pop_front().or_else(|| bulk.pop_front()) else {
-            continue;
-        };
-        finished |= matches!(out.frame.kind, RESULT | ERROR);
+        let Some(out) = pending.pop() else { continue };
         let written = match wire::encode(&out.frame) {
             Ok(raw) => send.write_all(&raw).await.is_ok(),
             Err(_) => false,
         };
-        if out.bulk {
-            room.release(out.frame.payload.len());
-        }
-        if let Some(unsent) = &out.unsent {
-            unsent.fetch_sub(1, Ordering::SeqCst);
-        }
+        route::settle(&room, &out);
         if !written {
-            // The client stopped reading: as for a reset, the request is cancelled.
-            room.close();
-            let _ = frames.send(cancel(id)).await;
-            for out in control.drain(..).chain(bulk.drain(..)) {
-                drop_out(&room, out);
-            }
-            while let Ok(out) = outgoing.try_recv() {
-                drop_out(&room, out);
-            }
+            pending.abandon(&room, &mut outgoing);
+            let _ = frames.send(route::cancel(id)).await;
             return;
         }
     }
     room.close();
     let _ = send.finish();
-}
-
-fn queue(control: &mut VecDeque<Out>, bulk: &mut VecDeque<Out>, out: Out) {
-    if out.bulk {
-        bulk.push_back(out)
-    } else {
-        control.push_back(out)
-    }
-}
-
-fn drop_out(room: &Room, out: Out) {
-    if out.bulk {
-        room.release(out.frame.payload.len());
-    }
-    if let Some(unsent) = &out.unsent {
-        unsent.fetch_sub(1, Ordering::SeqCst);
-    }
-}
-
-struct Sink {
-    sink: mpsc::UnboundedSender<Out>,
-    room: Arc<Room>,
-}
-
-/// The request streams of a `streams` session by request id.
-#[derive(Default)]
-struct Router {
-    streams: Mutex<HashMap<u32, Sink>>,
-}
-
-impl Route for Router {
-    fn send(
-        &self,
-        frame: Frame,
-        bulk: bool,
-        unsent: Option<Arc<AtomicUsize>>,
-    ) -> Result<(), (Frame, Option<Arc<AtomicUsize>>)> {
-        let mut streams = self.streams.lock().unwrap();
-        let Some(stream) = streams.get(&frame.id) else {
-            return Err((frame, unsent));
-        };
-        let id = frame.id;
-        let done = matches!(frame.kind, RESULT | ERROR);
-        if bulk {
-            stream.room.take(frame.payload.len());
-        }
-        if let Some(unsent) = &unsent {
-            unsent.fetch_add(1, Ordering::SeqCst);
-        }
-        if let Err(mpsc::error::SendError(out)) = stream.sink.send(Out {
-            frame,
-            bulk,
-            unsent,
-        }) {
-            // The stream is gone (the client stopped it): what it would have carried is dropped.
-            drop_out(&stream.room, out);
-        }
-        if done {
-            streams.remove(&id);
-        }
-        Ok(())
-    }
-
-    fn wait_for_room(&self, id: u32, limit: usize, stop: &AtomicBool) -> bool {
-        let room = self
-            .streams
-            .lock()
-            .unwrap()
-            .get(&id)
-            .map(|stream| stream.room.clone());
-        match room {
-            Some(room) => {
-                room.wait(limit, stop);
-                true
-            }
-            None => false,
-        }
-    }
-}
-
-/// Unsent bulk bytes of one request stream.
-#[derive(Default)]
-struct Room {
-    state: Mutex<(usize, bool)>,
-    drained: Condvar,
-}
-
-impl Room {
-    fn take(&self, bytes: usize) {
-        self.state.lock().unwrap().0 += bytes;
-    }
-
-    fn release(&self, bytes: usize) {
-        let mut state = self.state.lock().unwrap();
-        state.0 = state.0.saturating_sub(bytes);
-        self.drained.notify_all();
-    }
-
-    fn close(&self) {
-        self.state.lock().unwrap().1 = true;
-        self.drained.notify_all();
-    }
-
-    fn wait(&self, limit: usize, stop: &AtomicBool) {
-        let mut state = self.state.lock().unwrap();
-        while state.0 > limit && !state.1 && !stop.load(Ordering::SeqCst) {
-            state = self
-                .drained
-                .wait_timeout(state, Duration::from_millis(100))
-                .unwrap()
-                .0;
-        }
-    }
 }
 
 fn load_or_create_key(path: &Path) -> Result<SecretKey, String> {

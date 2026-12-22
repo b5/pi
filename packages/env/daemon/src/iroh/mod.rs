@@ -7,8 +7,9 @@
 //! it. In `mux` mode the control stream carries all frames, exactly as stdio does: a baseline for the benchmarks.
 
 pub mod connect;
+pub mod route;
 pub mod serve;
-mod wire;
+pub mod wire;
 
 /// The ALPN of pi-env sessions over iroh.
 pub const ALPN: &[u8] = b"pi-env/1";
