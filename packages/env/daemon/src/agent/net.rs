@@ -79,9 +79,18 @@ fn tls_config() -> Arc<ClientConfig> {
     static CONFIG: OnceLock<Arc<ClientConfig>> = OnceLock::new();
     CONFIG
         .get_or_init(|| {
-            let roots = RootCertStore {
+            #[cfg_attr(not(feature = "bench"), allow(unused_mut))]
+            let mut roots = RootCertStore {
                 roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
             };
+            // Benchmarks only: the bench topology's own CA (a DER file), so its fake Radius is reached over TLS as
+            // production Radius is (docs/iroh.md, Benchmarks).
+            #[cfg(feature = "bench")]
+            if let Some(der) =
+                std::env::var_os("PI_ENV_BENCH_CA").and_then(|path| std::fs::read(path).ok())
+            {
+                let _ = roots.add(rustls::pki_types::CertificateDer::from(der));
+            }
             let config = ClientConfig::builder_with_provider(net::provider())
                 .with_safe_default_protocol_versions()
                 .expect("aws-lc-rs supports the default TLS versions")

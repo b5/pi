@@ -53,3 +53,47 @@ on every other transport.
 `iroh.json` in the agent's state directory: `{ "relays"?: [url], "bind"?: "ip:port", "relayCa"?: "der file" }`. Without
 `relays`, n0's public relays; an empty list disables relaying (direct addresses only). `relayCa` adds a root for a
 self-hosted relay's certificate. The client takes the same with `--relay` and `--relay-ca`.
+
+## Benchmarks
+
+`packages/env/bench/`. Cells: {TCP+WebSocket, QUIC/iroh} × {one multiplexed stream, a stream per request}, plus ssh
+stdio as a reference. iroh cells run both direct (hole punched through simulated NAT) and relayed.
+
+- WS, mux: today's Radius v5 env channel, through the fake relay (`test/fixtures/agent-relay.ts`).
+- WS, per request: bench-only (`bench` feature, `agent/bench_streams.rs`, `bench/ws-streams-bridge.ts`): the same
+  control/request split over Radius env channels. Request channels come from a warm pool and are reused once their
+  request finished, as HTTP/1.1 reuses connections, so the cell measures a stream per request rather than the cost of
+  opening a WebSocket (TCP, TLS and two relay hops) for each. This is a hypothetical, not something Radius offers.
+- QUIC, mux: the whole frame stream on a single iroh bi stream.
+- QUIC, per request: the design above.
+
+Network profiles (Linux `tc netem`, Docker): LAN (1 ms, 0 %), WAN (40 ms RTT, 0.1 %, 100 Mbit), lossy Wi-Fi (20 ms, 2 %,
+30 Mbit, jitter), cellular (80 ms, 1 %, 10 Mbit, jitter). Three runs per cell with 5 s load windows, with 95 %
+confidence intervals (Student's t); the report calls two cells "not distinguishable" when their intervals overlap.
+
+Metrics:
+
+1. Latency under load: p50/p99 of `lstat`, of the time until a new terminal accepts a write, and of `ptyWrite` echo,
+   while two bulk `pread` loops fill the link.
+2. Throughput (bulk read/write MiB/s) and setup time (cold and warm time to `hello`).
+3. Recovery: time until requests succeed again after re-addressing an interface, and after a 10 s blackhole.
+4. Cost: CPU time per MiB on both ends, client peak RSS, the agent container's peak anonymous memory, bytes on the
+   wire per payload byte, and the size of the daemon binary with and without `iroh`.
+
+Results: raw JSON per run in `bench/results/<date>/`, plus a generated report (`bench/report.ts`).
+
+Running: `bench/docker/up.sh`, then `node bench/matrix.ts` on the host, then
+`node bench/report.ts bench/results/<date>`.
+
+### Threats to validity
+
+- The Radius cells go through the test fixture's relay (`test/fixtures/agent-relay.ts`, Node), not production Radius.
+  Its relay hop costs what that fixture costs; production may be faster or slower.
+- The client side of the WebSocket cells is a Node bridge process; of the iroh cells a Rust one (`iroh-connect`).
+  Client CPU and memory therefore compare bridges, not transports alone. p2 itself speaks Radius from Node.
+- Every container shares one colima VM: CPU-heavy cells can slow the others' peers. Runs are sequential, never
+  concurrent.
+- netem shapes egress on the NAT routers' wan interfaces, half the RTT each way. It is not a real network: no
+  cross-traffic, no bufferbloat beyond netem's queue, loss is independent per packet unless a profile says otherwise.
+- The relayed iroh cell uses a local stock `iroh-relay` (`iroh.json` points the agent at it); n0's public relays add
+  their own distance.
