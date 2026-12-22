@@ -2,20 +2,22 @@
 // for each network profile, path, cell, workload and repetition, set the profile on both NATs, run bench/run.ts in the
 // `client` container, and add what only the host sees: bytes on the client NAT's wire interface and the agent
 // container's CPU time and peak memory (its cgroup: the agent, sshd and the ssh cell's `pi-env serve` alike).
-// Usage: node matrix.ts [--runs 5] [--seconds 10] [--profiles lan,wan,wifi,cellular] [--cells ...] [--workloads ...]
+// Usage (after bench/docker/up.sh): node matrix.ts [--runs 3] [--seconds 5] [--profiles lan,wan,wifi,cellular] [--cells ...] [--workloads ...]
 
 import { execFileSync, spawn } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-const COMPOSE = join(import.meta.dirname, "docker/compose.yml");
+const NET = join(import.meta.dirname, "docker/net.sh");
 const args = new Map<string, string>();
 for (let index = 2; index < process.argv.length; index += 2) {
 	args.set((process.argv[index] as string).replace(/^--/, ""), process.argv[index + 1] as string);
 }
 const list = (name: string, fallback: string) => (args.get(name) ?? fallback).split(",");
-const runs = Number(args.get("runs") ?? 5);
-const seconds = Number(args.get("seconds") ?? 10);
+const runs = Number(args.get("runs") ?? 3);
+const seconds = Number(args.get("seconds") ?? 5);
+/** The bulk file per profile: about the same transfer time at each profile's rate. */
+const FILE_MIB: Record<string, number> = { lan: 64, wan: 32, wifi: 16, cellular: 8 };
 const profiles = list("profiles", "lan,wan,wifi,cellular");
 const cells = list("cells", "ssh,ws-mux,ws-streams,quic-mux,quic-streams");
 const workloads = list("workloads", "setup,idle,hol,throughput,recovery-rebind,recovery-blackhole");
@@ -24,23 +26,29 @@ const results = join(import.meta.dirname, "results", date);
 /** Where the client container sees `results` (the repository is mounted at /pi). */
 const inContainer = `/pi/packages/env/bench/results/${date}`;
 
-function compose(...command: string[]): string {
-	return execFileSync("docker", ["compose", "-f", COMPOSE, "exec", "-T", ...command], { encoding: "utf8" });
+/** Run `command` in the topology's container `name` (bench/docker/up.sh: client, agent, relay, nat_a, nat_b). */
+function exec(name: string, ...command: string[]): string {
+	return execFileSync("docker", ["exec", `pib_${name}`, ...command], { encoding: "utf8" });
+}
+
+/** Change the network (bench/docker/net.sh, which runs on the host and reaches the routers itself). */
+function net(...command: string[]): string {
+	return execFileSync("sh", [NET, ...command], { encoding: "utf8" });
 }
 
 /** Bytes through the client NAT's wan interface (both directions). */
 function wireBytes(): number {
-	return Number(compose("nat_a", "/bench/net.sh", "bytes").trim());
+	return Number(net("bytes").trim());
 }
 
 /** The agent container's CPU time (s) from its cgroup. */
 function agentCpu(): number {
-	const usage = /usage_usec (\d+)/.exec(compose("agent", "cat", "/sys/fs/cgroup/cpu.stat"))?.[1];
+	const usage = /usage_usec (\d+)/.exec(exec("agent", "cat", "/sys/fs/cgroup/cpu.stat"))?.[1];
 	return Number(usage) / 1e6;
 }
 
 function agentMemory(): number {
-	return Number(compose("agent", "cat", "/sys/fs/cgroup/memory.current").trim()) / 1024;
+	return Number(exec("agent", "cat", "/sys/fs/cgroup/memory.current").trim()) / 1024;
 }
 
 /** Paths a cell runs on: iroh direct (hole punched) and relayed; the TCP cells have one. */
@@ -64,13 +72,13 @@ async function once(profile: string, path: string, cell: string, workload: strin
 	}, 500);
 	const child = spawn(
 		"docker",
-		["compose", "-f", COMPOSE, "exec", "-T", "client", "node", "/pi/packages/env/bench/run.ts", "--cell", cell, "--workload", recovery ? "recovery" : workload, "--env", "/bench/.env.json", "--out", `${inContainer}/${profile}/${path}/${cell}/${file}`, "--seconds", String(duration)],
+		["exec", "pib_client", "node", "/pi/packages/env/bench/run.ts", "--cell", cell, "--workload", recovery ? "recovery" : workload, "--env", "/bench/.env.json", "--out", `${inContainer}/${profile}/${path}/${cell}/${file}`, "--seconds", String(duration), "--mib", String(FILE_MIB[profile] ?? 16)],
 		{ stdio: ["ignore", "inherit", "inherit"] },
 	);
 	if (recovery) {
 		await new Promise((resume) => setTimeout(resume, 4000));
-		if (workload === "recovery-rebind") compose("nat_a", "/bench/net.sh", "rebind");
-		else compose("nat_a", "/bench/net.sh", "blackhole", "10");
+		if (workload === "recovery-rebind") net("rebind");
+		else net("blackhole", "10");
 	}
 	const code = await new Promise<number>((done) => child.on("close", (status) => done(status ?? -1)));
 	clearInterval(sampler);
@@ -90,10 +98,10 @@ async function main(): Promise<void> {
 	const total = profiles.length * cells.reduce((sum, cell) => sum + paths(cell).length, 0) * workloads.length * runs;
 	let done = 0;
 	for (const profile of profiles) {
-		for (const nat of ["nat_a", "nat_b"]) compose(nat, "/bench/net.sh", "profile", profile);
+		net("profile", profile);
 		for (const cell of cells) {
 			for (const path of paths(cell)) {
-				compose("nat_a", "/bench/net.sh", "relayed", path === "relayed" ? "on" : "off");
+				net("relayed", path === "relayed" ? "on" : "off");
 				for (const workload of workloads) {
 					for (let run = 1; run <= runs; run++) {
 						done++;
@@ -104,8 +112,8 @@ async function main(): Promise<void> {
 			}
 		}
 	}
-	compose("nat_a", "/bench/net.sh", "relayed", "off");
-	for (const nat of ["nat_a", "nat_b"]) compose(nat, "/bench/net.sh", "profile", "none");
+	net("relayed", "off");
+	net("profile", "none");
 	console.log(`results in ${results}; report: node bench/report.ts ${results}`);
 }
 

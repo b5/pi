@@ -1,7 +1,7 @@
 // One benchmark run (docs/iroh.md "Benchmarks"): one cell (transport x stream mapping) and one workload, through the
 // same `Connection` Pi uses, so every cell pays the same client costs. Runs inside the `client` container; the
 // orchestrator (bench/matrix.ts) sets the network profile and collects host-side counters around it.
-// Usage: node run.ts --cell <cell> --workload <workload> --env <.env.json> --out <file.json> [--seconds N]
+// Usage: node run.ts --cell <cell> --workload <workload> --env <.env.json> --out <file.json> [--seconds N] [--mib N]
 
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -34,7 +34,9 @@ const PI_ENV = process.env.PI_ENV_BIN ?? "pi-env";
 const BRIDGE = join(import.meta.dirname, "../test/fixtures/agent-bridge.ts");
 const STREAMS_BRIDGE = join(import.meta.dirname, "ws-streams-bridge.ts");
 const CHUNK = 4 * 1024 * 1024;
-const FILE_BYTES = 64 * 1024 * 1024;
+/** The bulk file: smaller on slow profiles, so a run takes seconds, not minutes (matrix.ts picks it). */
+const FILE_MIB = Number(args.get("mib") ?? 64);
+const FILE_BYTES = FILE_MIB * 1024 * 1024;
 
 function command(): string[] {
 	switch (cell) {
@@ -51,6 +53,10 @@ function command(): string[] {
 }
 
 const connect = () => new Connection({ command: command() });
+/** Progress on stderr, so a stalled run shows where it stalled. */
+const phase = (what: string) => process.stderr.write(`  ${cell}/${workload}: ${what}\n`);
+/** How long one echo may take before it counts as lost. */
+const ECHO_TIMEOUT_MS = 5000;
 const now = () => performance.now();
 
 /** Percentiles of `samples` (ms), nearest rank. */
@@ -74,8 +80,16 @@ function childPids(): number[] {
 		.map(Number);
 }
 
-/** CPU seconds and peak RSS (KiB) of `pid`, from /proc. */
+/** CPU seconds and peak RSS (KiB) of `pid`, from /proc; zero once it is gone (a reconnect started another). */
 function usage(pid: number): { cpuSeconds: number; peakRssKiB: number } {
+	try {
+		return readUsage(pid);
+	} catch {
+		return { cpuSeconds: 0, peakRssKiB: 0 };
+	}
+}
+
+function readUsage(pid: number): { cpuSeconds: number; peakRssKiB: number } {
 	const stat = readFileSync(`/proc/${pid}/stat`, "utf8").split(") ")[1]?.split(" ") ?? [];
 	const ticks = Number(stat[11]) + Number(stat[12]);
 	const hwm = /VmHWM:\s+(\d+)/.exec(readFileSync(`/proc/${pid}/status`, "utf8"))?.[1];
@@ -129,15 +143,21 @@ async function readFileLoop(connection: Connection, path: string, stop?: () => b
 	return bytes / 2 ** 20;
 }
 
+let echoTimeouts = 0;
+let echoError: string | undefined;
+
 /** A terminal running `cat`: write one byte, time until the terminal echoes it. */
 async function echoProbe(connection: Connection, stop: () => boolean): Promise<number[]> {
 	let target = 0;
 	let waiting: { byte: number; start: number; done: (ms: number) => void } | undefined;
+	// Ended by cancelling: a ^D after bytes without a newline only flushes the line, and `cat` would never exit.
+	const end = new AbortController();
 	const terminal = connection
 		.request(
 			"pty",
 			{ argv: ["cat"], cwd: "/tmp", env: { TERM: "dumb" }, inheritEnv: true, cols: 80, rows: 24 },
 			{
+				signal: end.signal,
 				onStart: (id) => {
 					target = id;
 				},
@@ -150,19 +170,33 @@ async function echoProbe(connection: Connection, stop: () => boolean): Promise<n
 				},
 			},
 		)
-		.catch(() => {});
+		.then(
+			(reply) => phase(`terminal ended: ${JSON.stringify(reply.json)}`),
+			(error: Error) => phase(`terminal failed: ${error.message}`),
+		);
 	while (target === 0) await new Promise((resume) => setTimeout(resume, 10));
 	const samples: number[] = [];
 	for (let index = 0; !stop(); index++) {
 		const byte = 97 + (index % 26);
 		const sample = new Promise<number>((done) => {
 			waiting = { byte, start: now(), done };
+			setTimeout(() => done(Number.POSITIVE_INFINITY), ECHO_TIMEOUT_MS);
 		});
-		await connection.request("ptyWrite", { target }, { payload: new Uint8Array([byte]) });
-		samples.push(await sample);
+		try {
+			await connection.request("ptyWrite", { target }, { payload: new Uint8Array([byte]) });
+		} catch (error) {
+			// The terminal is gone: recorded, not fatal, so the run still reports the rest.
+			echoError = error instanceof Error ? error.message : String(error);
+			waiting = undefined;
+			break;
+		}
+		const ms = await sample;
+		waiting = undefined;
+		if (Number.isFinite(ms)) samples.push(ms);
+		else echoTimeouts++;
 		await new Promise((resume) => setTimeout(resume, 50));
 	}
-	await connection.request("ptyWrite", { target }, { payload: new Uint8Array([4]) }).catch(() => {});
+	end.abort();
 	await terminal;
 	return samples;
 }
@@ -183,15 +217,18 @@ async function setup(): Promise<Json> {
 
 async function idle(connection: Connection): Promise<Json> {
 	const samples: number[] = [];
-	for (let index = 0; index < 500; index++) samples.push(await lstat(connection));
+	for (let index = 0; index < 100; index++) samples.push(await lstat(connection));
 	return { lstatMs: summary(samples), samples };
 }
 
 /** Head-of-line blocking: small requests and terminal echo while two bulk reads fill the link. */
 async function hol(connection: Connection): Promise<Json> {
 	const path = `/tmp/pi-bench-${cell}.bin`;
+	phase("writing the file");
 	await writeFile(connection, path);
+	phase("idle samples");
 	const quiet = await idle(connection);
+	phase("loaded");
 	const end = now() + seconds * 1000;
 	const stop = () => now() > end;
 	const bulk = Promise.all([readFileLoop(connection, path, stop), readFileLoop(connection, path, stop)]);
@@ -205,11 +242,15 @@ async function hol(connection: Connection): Promise<Json> {
 	})();
 	const echoes = echoProbe(connection, stop);
 	const [mib] = await Promise.all([bulk, smalls]);
+	phase("bulk and lstat done");
 	const echo = await echoes;
+	phase("echo done");
 	return {
 		idleLstatMs: quiet.lstatMs,
 		loadedLstatMs: summary(lstats),
 		echoMs: summary(echo),
+		echoTimeouts,
+		echoError,
 		bulkMiBps: mib.reduce((a, b) => a + b, 0) / seconds,
 		samples: { lstat: lstats, echo },
 	};
@@ -252,6 +293,11 @@ async function recovery(connection: Connection): Promise<Json> {
 
 async function main(): Promise<void> {
 	const started = new Date().toISOString();
+	// A run that stalls (a lost reply the transport never delivers) must not hold up the matrix: it fails, visibly.
+	setTimeout(() => {
+		phase("watchdog: stalled, giving up");
+		process.exit(3);
+	}, (seconds * 4 + 120) * 1000).unref();
 	let metrics: Json;
 	let client: Json | undefined;
 	if (workload === "setup") {
@@ -273,7 +319,7 @@ async function main(): Promise<void> {
 	try {
 		iroh = JSON.parse(readFileSync(statsFile, "utf8")) as Json;
 	} catch {}
-	writeFileSync(args.get("out") as string, JSON.stringify({ cell, workload, seconds, started, metrics, client, iroh }));
+	writeFileSync(args.get("out") as string, JSON.stringify({ cell, workload, seconds, fileMiB: FILE_MIB, started, metrics, client, iroh }));
 }
 
 await main();

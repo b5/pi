@@ -33,15 +33,15 @@ const METRICS: Metric[] = [
 	{ name: "Upload", workload: "throughput", unit: "MiB/s", better: "higher", pick: (d) => at(d, "metrics.uploadMiBps") },
 	{ name: "Outage after client IP change", workload: "recovery-rebind", unit: "ms", better: "lower", pick: (d) => at(d, "metrics.outageMs") },
 	{ name: "Outage after 10 s blackhole", workload: "recovery-blackhole", unit: "ms", better: "lower", pick: (d) => at(d, "metrics.outageMs") },
-	{ name: "Client CPU per MiB (throughput)", workload: "throughput", unit: "ms/MiB", better: "lower", pick: (d) => (at(d, "client.cpuSeconds") * 1000) / PAYLOAD_MIB },
-	{ name: "Agent CPU per MiB (throughput)", workload: "throughput", unit: "ms/MiB", better: "lower", pick: (d) => (at(d, "host.agentCpuSeconds") * 1000) / PAYLOAD_MIB },
+	{ name: "Client CPU per MiB (throughput)", workload: "throughput", unit: "ms/MiB", better: "lower", pick: (d) => (at(d, "client.cpuSeconds") * 1000) / payloadMiB(d) },
+	{ name: "Agent CPU per MiB (throughput)", workload: "throughput", unit: "ms/MiB", better: "lower", pick: (d) => (at(d, "host.agentCpuSeconds") * 1000) / payloadMiB(d) },
 	{ name: "Client peak RSS", workload: "throughput", unit: "MiB", better: "lower", pick: (d) => at(d, "client.peakRssKiB") / 1024 },
 	{ name: "Agent peak RSS", workload: "throughput", unit: "MiB", better: "lower", pick: (d) => at(d, "host.agentPeakRssKiB") / 1024 },
-	{ name: "Wire bytes per payload byte", workload: "throughput", unit: "x", better: "lower", pick: (d) => at(d, "host.wireBytes") / (PAYLOAD_MIB * 2 ** 20) },
+	{ name: "Wire bytes per payload byte", workload: "throughput", unit: "x", better: "lower", pick: (d) => at(d, "host.wireBytes") / (payloadMiB(d) * 2 ** 20) },
 ];
 
-/** What a throughput run moves: one 64 MiB upload, one download, then four in parallel. */
-const PAYLOAD_MIB = 64 * 6;
+/** What a throughput run moves: one upload of its file, one download, then four in parallel. */
+const payloadMiB = (data: unknown) => (at(data, "fileMiB") || 64) * 6;
 
 /** t(0.975, n - 1) for small n. */
 const T = [Number.NaN, 12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262];

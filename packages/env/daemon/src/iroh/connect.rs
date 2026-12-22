@@ -167,8 +167,12 @@ async fn run(options: Options) -> io::Result<()> {
     let control = spawn_writer(control_send);
     let mut streams: HashMap<u32, mpsc::UnboundedSender<Vec<u8>>> = HashMap::new();
     let (finished, mut finished_ids) = mpsc::unbounded_channel::<u32>();
+    // `Connection.close` ends a daemon with SIGTERM: like stdin's end, close the connection cleanly.
+    let terminated = terminated();
+    tokio::pin!(terminated);
     loop {
         tokio::select! {
+            () = &mut terminated => break,
             raw = stdin.recv() => {
                 let Some(raw) = raw else { break };
                 let (kind, id) = kind_and_id(&raw);
@@ -205,6 +209,18 @@ async fn run(options: Options) -> io::Result<()> {
     drop(stdout);
     let _ = writer.join();
     Ok(())
+}
+
+/// Resolves on SIGTERM (never elsewhere).
+async fn terminated() {
+    #[cfg(unix)]
+    if let Ok(mut signal) =
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+    {
+        signal.recv().await;
+        return;
+    }
+    std::future::pending::<()>().await
 }
 
 /// A request's stream: open it, write its frames (the request, then a cancel) as they come, and merge its replies.
