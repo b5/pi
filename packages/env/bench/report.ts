@@ -25,9 +25,10 @@ const METRICS: Metric[] = [
 	{ name: "Idle lstat (p99)", workload: "idle", unit: "ms", better: "lower", pick: (d) => at(d, "metrics.lstatMs.p99") },
 	{ name: "lstat under bulk load (p50)", workload: "hol", unit: "ms", better: "lower", pick: (d) => at(d, "metrics.loadedLstatMs.p50") },
 	{ name: "lstat under bulk load (p99)", workload: "hol", unit: "ms", better: "lower", pick: (d) => at(d, "metrics.loadedLstatMs.p99") },
+	{ name: "Terminal start under bulk load", workload: "hol", unit: "ms", better: "lower", pick: (d) => at(d, "metrics.terminalReadyMs") },
 	{ name: "Terminal echo under bulk load (p50)", workload: "hol", unit: "ms", better: "lower", pick: (d) => at(d, "metrics.echoMs.p50") },
 	{ name: "Terminal echo under bulk load (p99)", workload: "hol", unit: "ms", better: "lower", pick: (d) => at(d, "metrics.echoMs.p99") },
-	{ name: "Bulk read beside interactive load", workload: "hol", unit: "MiB/s", better: "higher", pick: (d) => at(d, "metrics.bulkMiBps") },
+	{ name: "Bulk read beside interactive load (counts whole 4 MiB reads: coarse below ~10 MiB/s)", workload: "hol", unit: "MiB/s", better: "higher", pick: (d) => at(d, "metrics.bulkMiBps") },
 	{ name: "Download, one stream", workload: "throughput", unit: "MiB/s", better: "higher", pick: (d) => at(d, "metrics.downloadMiBps") },
 	{ name: "Download, four parallel", workload: "throughput", unit: "MiB/s", better: "higher", pick: (d) => at(d, "metrics.parallel4MiBps") },
 	{ name: "Upload", workload: "throughput", unit: "MiB/s", better: "higher", pick: (d) => at(d, "metrics.uploadMiBps") },
@@ -36,7 +37,7 @@ const METRICS: Metric[] = [
 	{ name: "Client CPU per MiB (throughput)", workload: "throughput", unit: "ms/MiB", better: "lower", pick: (d) => (at(d, "client.cpuSeconds") * 1000) / payloadMiB(d) },
 	{ name: "Agent CPU per MiB (throughput)", workload: "throughput", unit: "ms/MiB", better: "lower", pick: (d) => (at(d, "host.agentCpuSeconds") * 1000) / payloadMiB(d) },
 	{ name: "Client peak RSS", workload: "throughput", unit: "MiB", better: "lower", pick: (d) => at(d, "client.peakRssKiB") / 1024 },
-	{ name: "Agent peak RSS", workload: "throughput", unit: "MiB", better: "lower", pick: (d) => at(d, "host.agentPeakRssKiB") / 1024 },
+	{ name: "Agent container peak anonymous memory, under load", workload: "hol", unit: "MiB", better: "lower", pick: (d) => at(d, "host.agentPeakAnonKiB") / 1024 },
 	{ name: "Wire bytes per payload byte", workload: "throughput", unit: "x", better: "lower", pick: (d) => at(d, "host.wireBytes") / (payloadMiB(d) * 2 ** 20) },
 ];
 
@@ -75,14 +76,22 @@ const format = (value: number) => (Math.abs(value) >= 100 ? value.toFixed(0) : M
 
 function table(runs: Run[], profile: string, metric: Metric): string[] {
 	const groups = new Map<string, number[]>();
+	// Runs without a value: under load, that is the thing measured not happening within the run's window (a terminal
+	// that never started, no echo, no lstat), so they are listed, not dropped.
+	const missing = new Map<string, number>();
 	for (const run of runs) {
 		if (run.profile !== profile || run.workload !== metric.workload) continue;
 		const value = metric.pick(run.data);
-		if (!Number.isFinite(value)) continue;
 		const key = `${run.cell} (${run.path})`;
+		if (!Number.isFinite(value)) {
+			missing.set(key, (missing.get(key) ?? 0) + 1);
+			continue;
+		}
 		groups.set(key, [...(groups.get(key) ?? []), value]);
 	}
-	if (groups.size === 0) return [];
+	const absent = [...missing].map(([key, count]) => `${key} ${count}/${count + (groups.get(key)?.length ?? 0)}`);
+	const note = absent.length ? [`No value within the run's window: ${absent.join(", ")}.`, ""] : [];
+	if (groups.size === 0) return absent.length ? [`**${metric.name}**`, "", ...note] : [];
 	const rows = [...groups].map(([key, values]) => ({ key, ...interval(values) }));
 	rows.sort((a, b) => (metric.better === "lower" ? a.mean - b.mean : b.mean - a.mean));
 	const best = rows[0] as (typeof rows)[number];
@@ -92,7 +101,7 @@ function table(runs: Run[], profile: string, metric: Metric): string[] {
 		const versus = row === best ? "best" : overlaps ? "not distinguishable" : `${format(row.mean / best.mean)}x`;
 		lines.push(`| ${row.key} | ${format(row.mean)} | ±${Number.isNaN(row.half) ? "n/a" : format(row.half)} | ${row.n} | ${versus} |`);
 	}
-	return [...lines, ""];
+	return [...lines, "", ...note];
 }
 
 function main(): void {

@@ -33,7 +33,7 @@ const statsFile = `/tmp/iroh-stats-${process.pid}.json`;
 const PI_ENV = process.env.PI_ENV_BIN ?? "pi-env";
 const BRIDGE = join(import.meta.dirname, "../test/fixtures/agent-bridge.ts");
 const STREAMS_BRIDGE = join(import.meta.dirname, "ws-streams-bridge.ts");
-const CHUNK = 4 * 1024 * 1024;
+const CHUNK_MAX = 4 * 1024 * 1024;
 /** The bulk file: smaller on slow profiles, so a run takes seconds, not minutes (matrix.ts picks it). */
 const FILE_MIB = Number(args.get("mib") ?? 64);
 
@@ -42,6 +42,8 @@ function watchdogSeconds(): number {
 	return seconds * 4 + 120 + (workload === "throughput" ? (FILE_MIB * 6 * 1024) / 100 : 0);
 }
 const FILE_BYTES = FILE_MIB * 1024 * 1024;
+/** Requests move at most 4 MiB, and never more than the file: a smaller file is then exactly what moves. */
+const CHUNK = Math.min(CHUNK_MAX, FILE_BYTES);
 
 function command(): string[] {
 	switch (cell) {
@@ -150,6 +152,7 @@ async function readFileLoop(connection: Connection, path: string, stop?: () => b
 
 let echoTimeouts = 0;
 let echoError: string | undefined;
+let terminalReadyMs: number | undefined;
 
 /** A terminal running `cat`: write one byte, time until the terminal echoes it. */
 async function echoProbe(connection: Connection, stop: () => boolean): Promise<number[]> {
@@ -179,9 +182,24 @@ async function echoProbe(connection: Connection, stop: () => boolean): Promise<n
 			(reply) => phase(`terminal ended: ${JSON.stringify(reply.json)}`),
 			(error: Error) => phase(end.signal.aborted ? "terminal ended" : `terminal failed: ${error.message}`),
 		);
-	while (target === 0) await new Promise((resume) => setTimeout(resume, 10));
+	// `onStart` fires as the request is queued, before the agent has it: until the terminal accepts a write (a byte
+	// outside the probe's a-z), keystrokes would race its start. How long that takes is itself a measurement.
+	const started = now();
+	for (;;) {
+		if (stop()) break;
+		if (target !== 0) {
+			try {
+				await connection.request("ptyWrite", { target }, { payload: new Uint8Array([48]) });
+				terminalReadyMs = now() - started;
+				break;
+			} catch {
+				// Not running yet.
+			}
+		}
+		await new Promise((resume) => setTimeout(resume, 20));
+	}
 	const samples: number[] = [];
-	for (let index = 0; !stop(); index++) {
+	for (let index = 0; terminalReadyMs !== undefined && !stop(); index++) {
 		const byte = 97 + (index % 26);
 		const sample = new Promise<number>((done) => {
 			waiting = { byte, start: now(), done };
@@ -256,6 +274,7 @@ async function hol(connection: Connection): Promise<Json> {
 		echoMs: summary(echo),
 		echoTimeouts,
 		echoError,
+		terminalReadyMs,
 		bulkMiBps: mib.reduce((a, b) => a + b, 0) / seconds,
 		samples: { lstat: lstats, echo },
 	};

@@ -51,8 +51,11 @@ function agentCpu(): number {
 	return Number(usage) / 1e6;
 }
 
+/** The agent container's anonymous memory (KiB) from its cgroup: not memory.current, which counts the page cache of
+ * the files the workloads move. */
 function agentMemory(): number {
-	return Number(exec("agent", "cat", "/sys/fs/cgroup/memory.current").trim()) / 1024;
+	const anon = /^anon (\d+)$/m.exec(exec("agent", "cat", "/sys/fs/cgroup/memory.stat"))?.[1];
+	return Number(anon) / 1024;
 }
 
 /** Paths a cell runs on: iroh direct (hole punched) and relayed; the TCP cells have one. */
@@ -95,7 +98,7 @@ async function once(profile: string, path: string, cell: string, workload: strin
 	}
 	const out = join(dir, file);
 	const data = JSON.parse(readFileSync(out, "utf8")) as Record<string, unknown>;
-	data.host = { wireBytes: wireBytes() - wireBefore, agentCpuSeconds: agentCpu() - cpuBefore, agentPeakRssKiB: peakKiB };
+	data.host = { wireBytes: wireBytes() - wireBefore, agentCpuSeconds: agentCpu() - cpuBefore, agentPeakAnonKiB: peakKiB };
 	writeFileSync(out, JSON.stringify(data));
 }
 
