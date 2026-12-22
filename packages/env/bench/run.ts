@@ -36,6 +36,11 @@ const STREAMS_BRIDGE = join(import.meta.dirname, "ws-streams-bridge.ts");
 const CHUNK = 4 * 1024 * 1024;
 /** The bulk file: smaller on slow profiles, so a run takes seconds, not minutes (matrix.ts picks it). */
 const FILE_MIB = Number(args.get("mib") ?? 64);
+
+/** How long a run may take before the watchdog ends it: the timed phases, plus moving its file six times at 100 KiB/s. */
+function watchdogSeconds(): number {
+	return seconds * 4 + 120 + (workload === "throughput" ? (FILE_MIB * 6 * 1024) / 100 : 0);
+}
 const FILE_BYTES = FILE_MIB * 1024 * 1024;
 
 function command(): string[] {
@@ -172,7 +177,7 @@ async function echoProbe(connection: Connection, stop: () => boolean): Promise<n
 		)
 		.then(
 			(reply) => phase(`terminal ended: ${JSON.stringify(reply.json)}`),
-			(error: Error) => phase(`terminal failed: ${error.message}`),
+			(error: Error) => phase(end.signal.aborted ? "terminal ended" : `terminal failed: ${error.message}`),
 		);
 	while (target === 0) await new Promise((resume) => setTimeout(resume, 10));
 	const samples: number[] = [];
@@ -297,7 +302,7 @@ async function main(): Promise<void> {
 	setTimeout(() => {
 		phase("watchdog: stalled, giving up");
 		process.exit(3);
-	}, (seconds * 4 + 120) * 1000).unref();
+	}, watchdogSeconds() * 1000).unref();
 	let metrics: Json;
 	let client: Json | undefined;
 	if (workload === "setup") {

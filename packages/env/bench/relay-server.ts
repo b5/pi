@@ -33,7 +33,16 @@ const tls = createTlsServer({
 	key: readFileSync(option("key", "/bench/run/relay.key")),
 });
 tls.on("request", (request, response) => relay.server.emit("request", request, response));
-tls.on("upgrade", (request, socket, head) => relay.server.emit("upgrade", request, socket, head));
+tls.on("upgrade", (request, socket, head) => {
+	// The fixture throws when a client channel comes while no host is connected (a host that is reconnecting, say);
+	// Radius refuses that channel, and so does this, instead of dying with every later run.
+	try {
+		relay.server.emit("upgrade", request, socket, head);
+	} catch (error) {
+		console.error(`refused a channel: ${error instanceof Error ? error.message : String(error)}`);
+		socket.end("HTTP/1.1 503 Service Unavailable\r\nconnection: close\r\n\r\n");
+	}
+});
 await new Promise<void>((listening) => tls.listen(port, "0.0.0.0", listening));
 relay.url = `https://${publicHost}:${port}`;
 
