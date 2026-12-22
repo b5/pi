@@ -1,6 +1,7 @@
 // pi-env sessions over iroh (docs/iroh.md): an agent enrolled with the fake Radius, the owner allowing its client key
 // through an env channel (`irohAllow`), then the conformance suite over `pi-env iroh-connect` in both stream mappings.
-// Needs a daemon built with the `iroh` feature (`npm run test:iroh`); skipped otherwise.
+// Needs a daemon built with the `iroh` feature (`npm run test:iroh`); skipped otherwise. With the `bench` feature also
+// the benchmarks' channel per request through Radius (bench/ws-streams-bridge.ts).
 
 import { spawn, spawnSync } from "node:child_process";
 import { createSocket } from "node:dgram";
@@ -18,6 +19,8 @@ const scratch = mkdtempSync(join(tmpdir(), "pi-env-iroh-"));
 const clientKey = join(scratch, "client.key");
 const hasIroh = spawnSync(daemon, ["iroh-key", clientKey]).status === 0;
 const bridge = join(import.meta.dirname, "fixtures/agent-bridge.ts");
+const streamsBridge = join(import.meta.dirname, "../bench/ws-streams-bridge.ts");
+const hasBench = (process.env.PI_ENV_DAEMON_FEATURES ?? "").split(",").includes("bench");
 const cleanups: (() => void)[] = [() => rmSync(scratch, { recursive: true, force: true })];
 afterAll(() => {
 	for (const cleanup of cleanups.reverse()) cleanup();
@@ -143,4 +146,34 @@ describe.skipIf(!hasIroh)("pi-env over iroh", () => {
 			{ listFiles: true },
 		);
 	}
+
+	describe.skipIf(!hasBench)("a channel per request through Radius (bench)", () => {
+		let connection: Connection | undefined;
+		const streams = () => {
+			connection ??= new Connection({ command: [process.execPath, streamsBridge, clientUrl] });
+			cleanups.push(() => connection?.close());
+			return connection;
+		};
+
+		registerEnvConformance(
+			{ describe, expect, it },
+			"RemoteExecutionEnv over Radius, a channel per request",
+			async (use) => {
+				const cwd = mkdtempSync(join(tmpdir(), "pi-env-ws-streams-conformance-"));
+				try {
+					await use(
+						new RemoteExecutionEnv({
+							connection: streams(),
+							id: "pi-env:ws-streams",
+							cwd,
+							watch: { pollIntervalMs: 100 },
+						}),
+					);
+				} finally {
+					rmSync(cwd, { recursive: true, force: true, maxRetries: 50, retryDelay: 100 });
+				}
+			},
+			{ listFiles: true },
+		);
+	});
 });

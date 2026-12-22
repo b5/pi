@@ -25,6 +25,8 @@ tokio = { version = "=1.55.0", optional = true, features = ["rt-multi-thread", "
 [features]
 default = []
 iroh = ["dep:iroh", "dep:tokio"]
+# Benchmark-only transports (docs/iroh.md, Benchmarks): a WebSocket per request through the v5 relay.
+bench = ["iroh"]
 
 [build-dependencies]
 # Only for a Windows daemon's console host (build.rs): checking the pinned package's SHA-256 and unpacking it.
