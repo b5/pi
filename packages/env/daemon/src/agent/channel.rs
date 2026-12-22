@@ -71,6 +71,9 @@ fn serve(host: &Host, socket: &Arc<Socket>) {
         Session {
             groups: groups.clone(),
             forwards: Some(host.agent.forwards.clone()),
+            // Over Radius the owner registers its iroh endpoint (`irohAllow`, docs/iroh.md).
+            #[cfg(feature = "iroh")]
+            iroh: host.agent.iroh.get().cloned(),
         },
         // A client that went silent leaves nothing running: cutting the socket ends the session.
         move || silent.terminate(),

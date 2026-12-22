@@ -147,7 +147,7 @@ pub fn follow(
     output.control(Frame::new(EVENT, id, event));
 
     // Like a full pipe: reading from the holder waits while the link is behind; the holder skips ahead if it must.
-    let gate = Gate::new(output);
+    let gate = Gate::new(output, id);
     let mut exit = None;
     while let Ok(Some(frame)) = frame::read_frame(&mut reader) {
         match (frame.kind, frame.json["kind"].as_str()) {

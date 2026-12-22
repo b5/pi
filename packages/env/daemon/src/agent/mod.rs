@@ -24,6 +24,24 @@ mod ws;
 
 pub use forwards::Forwards;
 
+/// A line in the agent's log, for the iroh endpoint.
+#[cfg(feature = "iroh")]
+pub fn log_line(text: &str) {
+    log::line(text);
+}
+
+/// Write a private file atomically (mode 0600), for the iroh endpoint's key and allowlist.
+#[cfg(feature = "iroh")]
+pub fn write_private(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    state::write_atomic(path, bytes, true)
+}
+
+#[cfg(feature = "iroh")]
+pub fn write_private_json(path: &std::path::Path, value: &serde_json::Value) -> Result<(), String> {
+    write_private(path, value.to_string().as_bytes())
+        .map_err(|error| format!("{}: {error}", path.display()))
+}
+
 /// `duration` scaled by `PI_ENV_AGENT_TIME_SCALE` (a factor, default 1), read once: the agent's tests set it below 1
 /// so the waits they exercise (reconnect retries, the heartbeat's tick, the local connect timeout, a close's wait) take
 /// a fraction of their real time. What the waits do is unchanged.
@@ -659,6 +677,8 @@ fn run_agent(options: &Options) -> Result<(), String> {
             config.public_origin.clone(),
         )?),
         sessions: Mutex::new(Vec::new()),
+        #[cfg(feature = "iroh")]
+        iroh: Default::default(),
         state: state.clone(),
         config,
     });
@@ -686,7 +706,39 @@ fn run_agent(options: &Options) -> Result<(), String> {
         )),
         Err(error) => log::line(&format!("keeping the service environment: {error}")),
     }
+    #[cfg(feature = "iroh")]
+    start_iroh(&agent, &state);
     relay::run(agent)
+}
+
+/// Start the iroh endpoint beside the relay host (docs/iroh.md). A failure is logged: Radius keeps working.
+#[cfg(feature = "iroh")]
+fn start_iroh(agent: &Arc<Agent>, state: &State) {
+    let sessions = {
+        let agent = Arc::downgrade(agent);
+        move |groups: &crate::exec::Groups, started: bool| {
+            let Some(agent) = agent.upgrade() else { return };
+            let mut sessions = agent.sessions.lock().unwrap();
+            if started {
+                sessions.push(groups.clone());
+            } else {
+                sessions.retain(|session| !Arc::ptr_eq(session, groups));
+            }
+        }
+    };
+    let host = crate::iroh::serve::Host {
+        forwards: Some(agent.forwards.clone()),
+        sessions: Box::new(sessions),
+    };
+    match crate::iroh::serve::start(&state.path(""), host) {
+        Ok(iroh) => {
+            let description = iroh.describe();
+            log::line(&format!("iroh endpoint {description}"));
+            let _ = state.write_json("iroh-endpoint.json", &description, false);
+            let _ = agent.iroh.set(iroh);
+        }
+        Err(error) => log::line(&format!("iroh endpoint not started: {error}")),
+    }
 }
 
 /// The warnings for `XDG_*` variables pi-env does not follow (`paths::ignored_variables`), when `state` is the

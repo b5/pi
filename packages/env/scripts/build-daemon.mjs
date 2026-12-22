@@ -3,7 +3,7 @@
 // although it rarely changes. A build is kept in the user's cache folder under a hash of everything it is built from
 // (the crate's sources and manifests, the toolchain file, the package version build.rs reads, the platform); a
 // checkout whose daemon hashes the same gets a copy at `daemon/target/debug/`, where `localDaemon()` finds it.
-// Usage: node scripts/build-daemon.mjs
+// Usage: node scripts/build-daemon.mjs. `PI_ENV_DAEMON_FEATURES=iroh` builds with cargo features (docs/iroh.md).
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync } from "node:fs";
@@ -15,6 +15,7 @@ const PACKAGE = join(dirname(fileURLToPath(import.meta.url)), "..");
 const DAEMON = join(PACKAGE, "daemon");
 const BINARY = process.platform === "win32" ? "pi-env.exe" : "pi-env";
 const BUILT = join(DAEMON, "target", "debug", BINARY);
+const FEATURES = (process.env.PI_ENV_DAEMON_FEATURES ?? "").split(",").filter(Boolean).sort();
 
 const cached = join(cacheFolder(), sourceHash(), BINARY);
 if (existsSync(cached)) {
@@ -23,7 +24,7 @@ if (existsSync(cached)) {
 	process.exit(0);
 }
 
-const cargo = spawnSync("cargo", ["build", "--locked"], { cwd: DAEMON, stdio: "inherit" });
+const cargo = spawnSync("cargo", ["build", "--locked", ...(FEATURES.length ? ["--features", FEATURES.join(",")] : [])], { cwd: DAEMON, stdio: "inherit" });
 if (cargo.error?.code === "ENOENT") {
 	console.error("The pi-env daemon is built with cargo, which is not installed: see https://rustup.rs");
 	process.exit(1);
@@ -36,6 +37,7 @@ place(BUILT, cached);
 function sourceHash() {
 	const hash = createHash("sha256");
 	hash.update(`${process.platform} ${process.arch}\n`);
+	if (FEATURES.length) hash.update(`features ${FEATURES.join(",")}\n`);
 	const files = [
 		"Cargo.toml",
 		"Cargo.lock",
