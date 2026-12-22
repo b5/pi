@@ -1,0 +1,1 @@
+{"cell":"ssh","workload":"throughput","seconds":5,"fileMiB":32,"started":"2026-12-22T02:45:48.056Z","metrics":{"uploadMiBps":1.6262357999297437,"downloadMiBps":1.3280701746855135,"parallel4MiBps":1.4520662445412102},"client":{"cpuSeconds":1.24,"peakRssKiB":12036},"host":{"wireBytes":208311952,"agentCpuSeconds":2.99751999999998,"agentPeakRssKiB":759640}}

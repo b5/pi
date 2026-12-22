@@ -1,0 +1,1 @@
+{"cell":"ssh","workload":"recovery","seconds":12,"fileMiB":16,"started":"2026-12-22T04:38:50.867Z","metrics":{"outageMs":1008.9952879999996,"failures":1,"sessions":2,"successes":124},"client":{"cpuSeconds":-0.03,"peakRssKiB":0},"host":{"wireBytes":638978,"agentCpuSeconds":0.24999800000000505,"agentPeakRssKiB":506688}}

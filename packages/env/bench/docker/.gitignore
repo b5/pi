@@ -1,0 +1,4 @@
+# What up.sh generates: keys, certificates, logs, the run's description.
+run/
+.env.json
+.binary-sizes.json

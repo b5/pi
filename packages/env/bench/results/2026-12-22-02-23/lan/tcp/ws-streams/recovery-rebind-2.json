@@ -1,0 +1,1 @@
+{"cell":"ws-streams","workload":"recovery","seconds":12,"fileMiB":64,"started":"2026-12-22T02:29:32.425Z","metrics":{"outageMs":1175.4617789999998,"failures":1,"sessions":2,"successes":194},"client":{"cpuSeconds":-0.05,"peakRssKiB":0},"host":{"wireBytes":194048,"agentCpuSeconds":0.23748700000000156,"agentPeakRssKiB":623784}}

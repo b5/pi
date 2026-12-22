@@ -1,0 +1,1 @@
+{"cell":"ws-streams","workload":"throughput","seconds":5,"fileMiB":32,"started":"2026-12-22T02:59:19.477Z","metrics":{"uploadMiBps":6.762582142969341,"downloadMiBps":3.0356648290762287,"parallel4MiBps":9.631007643566752},"client":{"cpuSeconds":0.73,"peakRssKiB":242008},"host":{"wireBytes":202725344,"agentCpuSeconds":0.7740260000000205,"agentPeakRssKiB":626368}}

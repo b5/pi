@@ -42,6 +42,28 @@ pub async fn read_raw(recv: &mut RecvStream) -> io::Result<Option<Vec<u8>>> {
     Ok(Some(raw))
 }
 
+/// One whole frame from a blocking reader, length prefix included; `None` at a clean end.
+#[cfg(feature = "bench")]
+pub fn read_raw_blocking(input: &mut impl Read) -> io::Result<Option<Vec<u8>>> {
+    let mut length = [0u8; 4];
+    match input.read_exact(&mut length) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
+        Err(error) => return Err(error),
+    }
+    let body = u32::from_be_bytes(length) as usize;
+    if !(9..=MAX_FRAME).contains(&body) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "frame length out of range",
+        ));
+    }
+    let mut raw = vec![0u8; 4 + body];
+    raw[..4].copy_from_slice(&length);
+    input.read_exact(&mut raw[4..])?;
+    Ok(Some(raw))
+}
+
 /// `frame` encoded as on the wire.
 pub fn encode(frame: &Frame) -> io::Result<Vec<u8>> {
     let mut raw = Vec::with_capacity(13 + frame.payload.len() + 64);

@@ -1,0 +1,1 @@
+{"cell":"ws-mux","workload":"recovery","seconds":12,"fileMiB":32,"started":"2026-12-22T02:55:56.467Z","metrics":{"outageMs":717.4488940000006,"failures":1,"sessions":2,"successes":105},"client":{"cpuSeconds":-0.05,"peakRssKiB":0},"host":{"wireBytes":57948,"agentCpuSeconds":0.17941399999997998,"agentPeakRssKiB":656364}}
