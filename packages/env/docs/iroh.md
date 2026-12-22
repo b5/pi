@@ -54,8 +54,10 @@ Configurable in `agent.json` (`iroh.relays`); default: n0's public relays. Bench
 stdio as a reference. iroh cells run both direct (hole punched through simulated NAT) and relayed.
 
 - WS, mux: today's Radius v5 env channel, through the fake relay (`test/fixtures/agent-relay.ts`).
-- WS, per request: bench-only (`bench` feature): a v5 channel socket per request with the same control/request split.
-  This is a hypothetical, not something Radius offers.
+- WS, per request: bench-only (`bench` feature, `agent/bench_streams.rs`, `bench/ws-streams-bridge.ts`): the same
+  control/request split over Radius env channels. Request channels come from a warm pool and are reused once their
+  request finished, as HTTP/1.1 reuses connections, so the cell measures a stream per request rather than the cost of
+  opening a WebSocket (TCP, TLS and two relay hops) for each. This is a hypothetical, not something Radius offers.
 - QUIC, mux: the whole frame stream on a single iroh bi stream.
 - QUIC, per request: the design above.
 
@@ -72,6 +74,18 @@ Metrics:
 4. Cost: CPU time and peak RSS on both ends, bytes on the wire per payload byte, and the size of the daemon binary
    with and without `iroh`.
 
-Results: raw JSON per run in `bench/results/<date>/`, plus a generated report with its methodology and the threats to
-its validity (the relay is a fixture, not production Radius; netem is not a real network; the bridge adds a process
-hop to the iroh cells).
+Results: raw JSON per run in `bench/results/<date>/`, plus a generated report (`bench/report.ts`).
+
+Running: `bench/docker/up.sh`, then `node bench/matrix.ts` on the host, then `node bench/report.ts bench/results/<date>`.
+
+### Threats to validity
+
+- The Radius cells go through the test fixture's relay (`test/fixtures/agent-relay.ts`, Node), not production Radius.
+  Its relay hop costs what that fixture costs; production may be faster or slower.
+- The client side of the WebSocket cells is a Node bridge process; of the iroh cells a Rust one (`iroh-connect`).
+  Client CPU and memory therefore compare bridges, not transports alone. p2 itself speaks Radius from Node.
+- Every container shares one colima VM: CPU-heavy cells can slow the others' peers. Runs are sequential, never
+  concurrent.
+- netem shapes egress on the NAT routers' wan interfaces, half the RTT each way. It is not a real network: no
+  cross-traffic, no bufferbloat beyond netem's queue, loss is independent per packet unless a profile says otherwise.
+- The relayed iroh cell uses a local stock `iroh-relay`; n0's public relays add their own distance.
